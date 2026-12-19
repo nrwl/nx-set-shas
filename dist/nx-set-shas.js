@@ -18336,6 +18336,9 @@ function setFailed(message) {
 function error(message, properties = {}) {
   issueCommand("error", toCommandProperties(properties), message instanceof Error ? message.toString() : message);
 }
+function warning(message, properties = {}) {
+  issueCommand("warning", toCommandProperties(properties), message instanceof Error ? message.toString() : message);
+}
 
 // node_modules/@actions/github/lib/context.js
 import { readFileSync, existsSync as existsSync2 } from "fs";
@@ -22003,8 +22006,122 @@ function getOctokit(token, options, ...additionalPlugins) {
 }
 
 // nx-set-shas.ts
-import { spawnSync } from "node:child_process";
+import { spawnSync as spawnSync2 } from "node:child_process";
 import { existsSync as existsSync3 } from "node:fs";
+
+// node_modules/@mattbusel/throng-review/coordinates.mjs
+function* patchCoordinates(patch) {
+  if (typeof patch !== "string")
+    throw new TypeError("expected a file patch");
+  let left = 0, right = 0, oldLine = 0, newLine = 0;
+  let cursor = 0;
+  while (cursor < patch.length) {
+    const end = patch.indexOf(`
+`, cursor);
+    const row = patch.slice(cursor, end === -1 ? patch.length : end).replace(/\r$/, "");
+    cursor = end === -1 ? patch.length : end + 1;
+    if (row.startsWith("@@")) {
+      left = right = 0;
+      const h = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(row);
+      if (!h)
+        continue;
+      oldLine = Number(h[1]);
+      newLine = Number(h[3]);
+      left = Number(h[2] ?? 1);
+      right = Number(h[4] ?? 1);
+      if (left && !oldLine || right && !newLine || !Number.isSafeInteger(oldLine + left) || !Number.isSafeInteger(newLine + right)) {
+        left = right = 0;
+      }
+      continue;
+    }
+    if (!left && !right || row.startsWith("\\"))
+      continue;
+    if (row.startsWith("+") && right) {
+      right--;
+      yield { type: "added", oldLine: null, newLine: newLine++ };
+    } else if (row.startsWith("-") && left) {
+      left--;
+      yield { type: "removed", oldLine: oldLine++, newLine: null };
+    } else if ((row.startsWith(" ") || row === "") && left && right) {
+      left--;
+      right--;
+      yield { type: "context", oldLine: oldLine++, newLine: newLine++ };
+    } else {
+      left = right = 0;
+    }
+  }
+}
+
+// affected-lines.ts
+import { spawnSync } from "node:child_process";
+function affectedLines(base, head) {
+  if (!base || !head)
+    return;
+  const diff = spawnSync("git", [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--find-renames",
+    "--diff-filter=AMR",
+    "--numstat",
+    "-z",
+    "--unified=0",
+    "--end-of-options",
+    base,
+    head,
+    "--"
+  ], {
+    encoding: "utf8",
+    env: { ...process.env, GIT_NO_LAZY_FETCH: "1" },
+    maxBuffer: 1024 * 1024,
+    timeout: 15000
+  });
+  if (diff.error || diff.status !== 0)
+    return;
+  if (!diff.stdout)
+    return "{}";
+  const [stats, patch] = diff.stdout.split("\x00\x00");
+  if (!patch || stats.includes("�"))
+    return;
+  const fields = stats.split("\x00");
+  const files = patch.split(/^diff --git /m).slice(1);
+  const ranges = Object.create(null);
+  let file = 0;
+  for (let i = 0;i < fields.length; i++) {
+    const match = /^(\d+|-)\t(?:\d+|-)\t([\s\S]*)$/.exec(fields[i]);
+    if (!match || file >= files.length)
+      return;
+    const body = files[file++];
+    const path = match[2] || fields[i += 2];
+    if (!path)
+      return;
+    if (match[1] === "-")
+      continue;
+    const lines = [];
+    let added = 0;
+    for (const row of patchCoordinates(body)) {
+      if (row.type !== "added")
+        continue;
+      const last = lines.at(-1);
+      if (last && last[1] + 1 === row.newLine)
+        last[1]++;
+      else
+        lines.push([row.newLine, row.newLine]);
+      added++;
+    }
+    if (added !== Number(match[1]))
+      return;
+    if (added)
+      ranges[path] = lines;
+  }
+  if (file !== files.length)
+    return;
+  const result = JSON.stringify(ranges);
+  return Buffer.byteLength(result) <= 64 * 1024 ? result : undefined;
+}
+
+// nx-set-shas.ts
 var {
   runId,
   repo: { repo, owner },
@@ -22044,16 +22161,16 @@ var BASE_SHA;
 `);
     }
   }
-  const headResult = spawnSync("git", ["rev-parse", "HEAD"], {
+  const headResult = spawnSync2("git", ["rev-parse", "HEAD"], {
     encoding: "utf-8"
   });
   let HEAD_SHA = headResult.stdout;
   if (["pull_request", "pull_request_target"].includes(eventName) && !context2.payload.pull_request.merged) {
     const pullRequestEventName = "pull_request";
-    const baseResult = spawnSync("git", ["merge-base", `${remote}/${context2.payload[pullRequestEventName].base.ref}`, "HEAD"], { encoding: "utf-8" });
+    const baseResult = spawnSync2("git", ["merge-base", `${remote}/${context2.payload[pullRequestEventName].base.ref}`, "HEAD"], { encoding: "utf-8" });
     BASE_SHA = baseResult.stdout;
   } else if (eventName == "merge_group" && usePreviousMergeGroupCommit) {
-    const baseResult = spawnSync("git", ["rev-parse", "HEAD^1"], {
+    const baseResult = spawnSync2("git", ["rev-parse", "HEAD^1"], {
       encoding: "utf-8"
     });
     BASE_SHA = baseResult.stdout;
@@ -22079,11 +22196,11 @@ var BASE_SHA;
 `);
         } else {
           const LAST_COMMIT_CMD = `${remote}/${mainBranchName}~1`;
-          const baseRes = spawnSync("git", ["rev-parse", LAST_COMMIT_CMD], {
+          const baseRes = spawnSync2("git", ["rev-parse", LAST_COMMIT_CMD], {
             encoding: "utf-8"
           });
           if (baseRes.status !== 0 || !baseRes.stdout) {
-            const emptyTreeRes = spawnSync("git", ["hash-object", "-t", "tree", "/dev/null"], {
+            const emptyTreeRes = spawnSync2("git", ["hash-object", "-t", "tree", "/dev/null"], {
               encoding: "utf-8"
             });
             BASE_SHA = emptyTreeRes.stdout ?? `4b825dc642cb6eb9a060e54bf8d69288fbee4904`;
@@ -22131,6 +22248,14 @@ var BASE_SHA;
   }
   setOutput("base", BASE_SHA);
   setOutput("head", HEAD_SHA);
+  if (getBooleanInput("include-affected-lines")) {
+    const lines = affectedLines(BASE_SHA, HEAD_SHA);
+    if (lines === undefined) {
+      warning("Affected lines unavailable. Check local Git history and diff size.");
+    } else {
+      setOutput("affected-lines", lines);
+    }
+  }
 })();
 function reportFailure(branchName) {
   setFailed(`
@@ -22170,7 +22295,7 @@ async function findSuccessfulCommit(workflow_id, run_id, owner2, repo2, branch, 
   return await findExistingCommit(octokit, branch, shas);
 }
 async function findSuccessfulCommitPerCommit(octokit, workflow_id, owner2, repo2, branch, lastSuccessfulEvent2, maxCommits) {
-  const revListResult = spawnSync("git", ["rev-list", "--first-parent", `--max-count=${maxCommits}`, "HEAD~1"], { encoding: "utf-8" });
+  const revListResult = spawnSync2("git", ["rev-list", "--first-parent", `--max-count=${maxCommits}`, "HEAD~1"], { encoding: "utf-8" });
   if (revListResult.status !== 0) {
     process.stdout.write(`
 `);
@@ -22210,7 +22335,7 @@ async function findExistingCommit(octokit, branchName, shas) {
 }
 async function commitExists(octokit, branchName, commitSha) {
   try {
-    spawnSync("git", ["cat-file", "-e", commitSha], {
+    spawnSync2("git", ["cat-file", "-e", commitSha], {
       stdio: ["pipe", "pipe", null]
     });
     await octokit.request("GET /repos/{owner}/{repo}/commits/{commit_sha}", {

@@ -139,9 +139,19 @@ jobs:
     #
     # Default: 100
     max-commits: ''
+
+    # Report lines introduced since the resolved base, for changed-line coverage checks.
+    # Default: false
+    include-affected-lines: ''
 ```
 
 <!-- end configuration-options -->
+
+## Checking coverage on affected lines
+
+Set `include-affected-lines: true` to get `steps.setSHAs.outputs.affected-lines` for the same base and head as `nx affected`. For example, `{"libs/cart/src/index.ts":[[4,6],[12,12]]}` selects lines 4 through 6 and 12 in the current file. Intersect these inclusive ranges with the executable line numbers in your coverage report. Paths are relative to the repository root. Pass the JSON through an environment variable to your coverage script and treat paths as untrusted data.
+
+The output includes added and replaced text on the head side. Deleted lines, binary files and pure renames contribute no lines. An empty object means no such lines changed. A missing output means the check could not run reliably, for example due to unavailable Git objects in a partial checkout, a diff above 1 MiB or JSON above 64 KiB. In that case use the full coverage report. SHA outputs are unaffected.
 
 ## Permissions in v2+
 

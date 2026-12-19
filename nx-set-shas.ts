@@ -3,6 +3,7 @@ import * as github from '@actions/github';
 import { GitHub } from '@actions/github/lib/utils';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { affectedLines } from './affected-lines.js';
 
 const {
   runId,
@@ -163,6 +164,15 @@ let BASE_SHA: string;
 
   core.setOutput('base', BASE_SHA);
   core.setOutput('head', HEAD_SHA);
+
+  if (core.getBooleanInput('include-affected-lines')) {
+    const lines = affectedLines(BASE_SHA, HEAD_SHA);
+    if (lines === undefined) {
+      core.warning('Affected lines unavailable. Check local Git history and diff size.');
+    } else {
+      core.setOutput('affected-lines', lines);
+    }
+  }
 })();
 
 function reportFailure(branchName: string): void {
