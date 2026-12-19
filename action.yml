@@ -39,7 +39,13 @@ inputs:
     description: "The maximum number of commits to check when 'lookup-strategy' is 'per-commit'"
     default: '100'
 
+  include-affected-lines:
+    description: 'Compute new-side text line ranges between the resolved base and head for coverage checks.'
+    default: 'false'
+
 outputs:
+  affected-lines:
+    description: 'JSON mapping repository paths to inclusive one-based line ranges, when requested and available.'
   base:
     description: The value intended for use with --base or NX_BASE in all subsequent `nx affected` commands within the current workflow
   head:
